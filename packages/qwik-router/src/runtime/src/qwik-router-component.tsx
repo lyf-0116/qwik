@@ -584,18 +584,15 @@ export const useQwikRouter = (props?: QwikRouterProps) => {
       ) {
         if (isBrowser) {
           // Use `location.href` because the lastDest signal is only updated on page navigates.
+          const fromUrl = new URL(location.href);
           if (type === 'link' && dest.href !== location.href) {
             history.pushState(null, '', dest);
           }
 
           // Always scroll on same-page popstates, #hash clicks, or links.
           const scroller = getScroller();
-
-          restoreScroll(type, dest, new URL(location.href), scroller, getScrollHistory());
-
-          if (type === 'popstate') {
-            window._qRouterScrollEnabled = true;
-          }
+          (document as any).__q_scroll_restore__ = () =>
+            restoreScroll(type, dest, fromUrl, scroller, getScrollHistory());
         }
 
         // Update routeLocation.url on hash/search-only changes so components react to the new URL
@@ -607,6 +604,19 @@ export const useQwikRouter = (props?: QwikRouterProps) => {
           if (contentModules) {
             updateHead(contentModules, actionDataSignal.untrackedValue, internalState.navCount);
           }
+        }
+
+        if (isBrowser) {
+          const scroller = getScroller();
+          const restored = callRestoreScrollOnDocument();
+          if (type === 'popstate') {
+            window._qRouterScrollEnabled = true;
+          }
+          restored?.then(() => {
+            if (location.href === dest.href) {
+              saveScrollHistory(currentScrollState(scroller));
+            }
+          });
         }
 
         return { type: NavigationStartType.Unchanged, finished: navResolver.p };
@@ -1135,10 +1145,17 @@ export const useQwikRouter = (props?: QwikRouterProps) => {
           return;
         }
         container.element.setAttribute?.(Q_ROUTE, routeName);
-        const scrollState = currentScrollState(scroller);
-        saveScrollHistory(scrollState);
         window._qRouterScrollEnabled = true;
-        callRestoreScrollOnDocument();
+        const restored = callRestoreScrollOnDocument();
+        if (restored) {
+          restored.then(() => {
+            if (nav.navCount === internalState.navCount) {
+              saveScrollHistory(currentScrollState(scroller));
+            }
+          });
+        } else {
+          saveScrollHistory(currentScrollState(scroller));
+        }
 
         refreshLinkPrefetchObserver(manifestHash);
         if (nav.shouldForcePrevUrl) {

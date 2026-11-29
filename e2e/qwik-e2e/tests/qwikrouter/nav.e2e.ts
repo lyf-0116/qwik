@@ -386,6 +386,50 @@ test.describe('nav', () => {
         );
       });
 
+      test('should restore a growing list on repeated back navigations', async ({ page }) => {
+        await page.goto('/qwikrouter-test/scroll-restoration/page-long/');
+        await expect(page.locator('#items > li')).toHaveCount(300);
+
+        const scrollHeight = await getScrollHeight(page);
+        const didScroll = scrollDetector(page);
+        await scrollTo(page, 0, scrollHeight);
+        await didScroll;
+        await page.waitForFunction(() => !!(window as any)._qRouterScrollDebounce);
+        await scrollDebounceDetector(page);
+        const savedScrollY = (await getWindowScrollXY(page))[1];
+
+        for (let round = 0; round < 2; round++) {
+          await page.locator('#to-page-short').click();
+          await expect(page.locator('h1')).toHaveText('Page Short');
+          await expect(page).toHaveURL('/qwikrouter-test/scroll-restoration/page-short/');
+
+          await page.goBack();
+          await expect(page.locator('h1')).toHaveText('Page Long');
+          await expect(page).toHaveURL('/qwikrouter-test/scroll-restoration/page-long/');
+          await expect(page.locator('#items > li')).toHaveCount(300);
+          await expect.poll(async () => (await getWindowScrollXY(page))[1]).toBe(savedScrollY);
+        }
+      });
+
+      test('should wait for a same-page hash target and save the restored position', async ({
+        page,
+      }) => {
+        await page.goto('/qwikrouter-test/scroll-restoration/late-hash/');
+
+        await page.locator('#to-reply').click();
+        await expect(page).toHaveURL('/qwikrouter-test/scroll-restoration/late-hash/#reply-42');
+        await expect(page.locator('#reply-42')).toBeVisible();
+        await expect.poll(async () => (await getWindowScrollXY(page))[1]).toBeGreaterThan(1900);
+
+        await page.locator('#to-top').click();
+        await expect(page).toHaveURL('/qwikrouter-test/scroll-restoration/late-hash/#top');
+        await expect.poll(async () => (await getWindowScrollXY(page))[1]).toBeLessThan(50);
+
+        await page.goBack();
+        await expect(page).toHaveURL('/qwikrouter-test/scroll-restoration/late-hash/#reply-42');
+        await expect.poll(async () => (await getWindowScrollXY(page))[1]).toBeGreaterThan(1900);
+      });
+
       test('should preserve scroll when submitting routeAction$ after SPA navigation', async ({
         page,
       }) => {
