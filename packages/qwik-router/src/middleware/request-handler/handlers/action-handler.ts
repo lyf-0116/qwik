@@ -14,6 +14,7 @@ import { IsQAction, QActionId } from '../request-path';
 import { throwIfControlFlowSignal } from '../server-error';
 import type { QRL } from '@qwik.dev/core';
 import type { RequestEventBase } from '../types';
+import { QACTION_KEY } from '../../../runtime/src/constants';
 
 /**
  * Handler for action requests (`?qaction={actionId}`).
@@ -44,7 +45,6 @@ export function actionHandler(routeActions: ActionInternal[]): RequestHandler {
       return;
     }
 
-    const actionId = requestEv.sharedMap.get(QActionId) as string;
     const method = requestEv.method;
     const devMode = isDev;
 
@@ -58,62 +58,19 @@ export function actionHandler(routeActions: ActionInternal[]): RequestHandler {
       return;
     }
 
-    // Find the action
-    let action: ActionInternal | undefined;
-    for (const routeAction of routeActions) {
-      if (routeAction.__id === actionId) {
-        action = routeAction;
-      }
-    }
-
-    // Try global actions map if not found in route
-    if (!action) {
-      const serverActionsMap = globalThis._qwikActionsMap as
-        | Map<string, ActionInternal>
-        | undefined;
-      action = serverActionsMap?.get(actionId);
-    }
-
-    if (!action) {
+    const execution = await runRouteAction(routeActions, requestEv);
+    if (!execution) {
       requestEv.json(404, { error: 'Action not found' });
       return;
     }
 
-    // Execute the action
-    const data = await requestEv.parseBody();
-    if (!data || typeof data !== 'object') {
-      throw new Error(`Expected request data for the action id ${actionId} to be an object`);
-    }
-
-    let actionResult: unknown;
-    const result = await runValidators(requestEv, action.__validators, data, devMode);
-    if (!result.success) {
-      actionResult = requestEv.fail(result.status ?? 500, result.error);
-    } else {
-      const actionResolved = devMode
-        ? await measure(requestEv, action.__qrl.getHash(), () =>
-            action!.__qrl.call(requestEv, result.data as JSONObject, requestEv)
-          )
-        : await action.__qrl.call(requestEv, result.data as JSONObject, requestEv);
-      throwIfControlFlowSignal(actionResolved);
-      if (devMode) {
-        verifySerializable(actionResolved, action.__qrl);
-      }
-      actionResult = actionResolved;
-    }
-    // The action resulted in a redirect, throw a RedirectMessage to let the redirect handler handle it.
-    if (requestEv.headers.has('Location')) {
-      throw new RedirectMessage();
-    }
     const responseData: Record<string, unknown> = {
-      result: actionResult,
+      result: execution.result,
     };
-    requestEv.sharedMap.set(RequestEvSharedActionId, actionId);
-    requestEv.sharedMap.set('@actionResult', actionResult);
 
-    if (action.__invalidate) {
+    if (execution.action.__invalidate) {
       // Action specifies which loaders to invalidate — send only hashes, client re-fetches
-      responseData.loaderHashes = action.__invalidate;
+      responseData.loaderHashes = execution.action.__invalidate;
     } else if (globalThis.__STRICT_LOADERS__) {
       // Strict mode treats omitted invalidate as invalidate: [].
       responseData.loaderHashes = [];
@@ -125,16 +82,64 @@ export function actionHandler(routeActions: ActionInternal[]): RequestHandler {
   };
 }
 
+export async function runRouteAction(
+  routeActions: ActionInternal[],
+  requestEvent: RequestEvent
+): Promise<{ action: ActionInternal; result: unknown } | undefined> {
+  const requestEv = requestEvent as RequestEventInternal;
+  const actionId =
+    (requestEv.sharedMap.get(QActionId) as string | undefined) ?? requestEv.query.get(QACTION_KEY);
+  if (!actionId) {
+    return;
+  }
+
+  const serverActionsMap = globalThis._qwikActionsMap as Map<string, ActionInternal> | undefined;
+  const action =
+    routeActions.find((routeAction) => routeAction.__id === actionId) ??
+    serverActionsMap?.get(actionId);
+  if (!action) {
+    return;
+  }
+
+  requestEv.sharedMap.set(RequestEvSharedActionId, actionId);
+  const data = await requestEv.parseBody();
+  if (!data || typeof data !== 'object') {
+    throw new Error(`Expected request data for the action id ${actionId} to be an object`);
+  }
+
+  const validation = await runValidators(requestEv, action.__validators, data);
+  let actionResult: unknown;
+  if (!validation.success) {
+    actionResult = requestEv.fail(validation.status ?? 500, validation.error);
+  } else {
+    const actionResolved = isDev
+      ? await measure(requestEv, action.__qrl.getHash(), () =>
+          action.__qrl.call(requestEv, validation.data as JSONObject, requestEv)
+        )
+      : await action.__qrl.call(requestEv, validation.data as JSONObject, requestEv);
+    throwIfControlFlowSignal(actionResolved);
+    if (isDev) {
+      verifySerializable(actionResolved, action.__qrl);
+    }
+    actionResult = actionResolved;
+  }
+  // A discarded redirect signal still owns the response through its Location header.
+  if (requestEv.headers.has('Location')) {
+    throw new RedirectMessage();
+  }
+  requestEv.sharedMap.set('@actionResult', actionResult);
+  return { action, result: actionResult };
+}
+
 async function runValidators(
   requestEv: RequestEvent,
   validators: DataValidator[] | undefined,
-  data: unknown,
-  devMode: boolean
+  data: unknown
 ) {
   let lastResult: ValidatorReturn = { success: true, data };
   if (validators) {
     for (const validator of validators) {
-      if (devMode) {
+      if (isDev) {
         lastResult = await measure(requestEv, `validator$`, () =>
           validator.validate(requestEv, data)
         );

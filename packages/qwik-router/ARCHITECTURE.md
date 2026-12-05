@@ -246,16 +246,20 @@ method.
 
 ### Server-Side Action Execution
 
+**Shared execution** (`runRouteAction`): Both request modes use the same action lookup, body
+parsing, validation, invocation, serialization check, and discarded-redirect check. An unknown
+action is a 404 in both modes.
+
 **JSON path** (`actionHandler`): For `Accept: application/json` requests:
 
-1. Find action by ID, parse body, run validators, call QRL.
-2. If `action.__invalidate` is set: return specific hashes in `h` for client refetch.
+1. Run the shared action execution.
+2. If `action.__invalidate` is set: return specific hashes in `loaderHashes` for client refetch.
 3. Otherwise, return no loader values. The client invalidates all current route loaders unless
    `__STRICT_LOADERS__` is enabled, in which case the response includes an empty hash list.
 
 **Progressive enhancement** (`actionsMiddleware`): For form POST without JS:
 
-1. Run the action, store result in `sharedMap['@actionResult']`.
+1. Run the shared action execution, which stores the result in `sharedMap['@actionResult']`.
 2. Proceed to loaders + SSR render. The page renders with the action result available.
 
 ### `globalAction$`

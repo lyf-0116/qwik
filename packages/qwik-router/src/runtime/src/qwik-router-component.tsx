@@ -190,6 +190,13 @@ type NavigationPreparation = {
 
 type ActionData = NonNullable<Parameters<typeof resolveHead>[0]>;
 
+const createActionData = (
+  action: string | undefined,
+  actionResult: unknown,
+  status: number
+): ActionData | undefined =>
+  action || status !== 200 ? { action, actionResult, status } : undefined;
+
 type NavigationCommit = {
   routeName: string;
   navType: NavigationType;
@@ -386,23 +393,25 @@ export const useQwikRouter = (props?: QwikRouterProps) => {
   const httpStatus = useSignal(getServerHttpStatus(env.loadedRoute.$notFound$, env.response));
 
   const currentActionId = env.response.action;
-  const currentAction = currentActionId ? env.response.actionResult : undefined;
+  const currentActionResult = env.response.actionResult;
+  const currentActionStatus = env.response.status;
   const actionState = useSignal<RouteActionValue>(
-    currentAction
+    currentActionId
       ? {
-          id: currentActionId!,
+          id: currentActionId,
           data: env.response.formData,
           output: {
-            result: currentAction,
-            status: env.response.status,
+            result: currentActionResult,
+            status: currentActionStatus,
           },
         }
       : undefined
   );
-  const serverActionData: ActionData | undefined =
-    currentActionId || env.response.status !== 200
-      ? { action: currentActionId, actionResult: currentAction, status: env.response.status }
-      : undefined;
+  const serverActionData = createActionData(
+    currentActionId,
+    currentActionResult,
+    currentActionStatus
+  );
   const actionDataSignal = useSignal(serverActionData);
 
   _waitOn(
@@ -854,11 +863,7 @@ export const useQwikRouter = (props?: QwikRouterProps) => {
           return;
         }
 
-        actionData = {
-          status: result.status,
-          action: action.id,
-          actionResult: result.result,
-        };
+        actionData = createActionData(action.id, result.result, result.status);
 
         actionLoaderHashes = result.loaderHashes;
       }

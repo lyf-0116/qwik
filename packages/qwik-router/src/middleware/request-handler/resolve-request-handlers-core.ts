@@ -5,15 +5,12 @@ import type { Render, RenderToStreamResult, RenderToStringResult } from '@qwik.d
 import type {
   ActionInternal,
   ContentModule,
-  DataValidator,
   DocumentHeadProps,
-  JSONObject,
   LoadedRoute,
   LoaderInternal,
   PageModule,
   ResolveSyncValue,
   RouteModule,
-  ValidatorReturn,
 } from '../../runtime/src/types';
 import {
   clearRouteLoaderData,
@@ -37,7 +34,7 @@ import {
 } from './request-event-core';
 import { loaderHandler, setRouteLoaderData } from './handlers/loader-handler';
 import { jsonRequestWrapper } from './handlers/json-request-wrapper';
-import { actionHandler } from './handlers/action-handler';
+import { actionHandler, runRouteAction } from './handlers/action-handler';
 import { routeResolveHandler } from './handlers/route-resolve-handler';
 import { IsQLoader, QLoaderId } from './request-path';
 import { isStaticPath } from './static-paths';
@@ -280,37 +277,9 @@ function createResolveRequestHandlers() {
       if (method === 'POST') {
         const selectedActionId = requestEv.query.get(QACTION_KEY);
         if (selectedActionId) {
-          const serverActionsMap = globalThis._qwikActionsMap as
-            | Map<string, ActionInternal>
-            | undefined;
-          const action =
-            routeActions.find((action) => action.__id === selectedActionId) ??
-            serverActionsMap?.get(selectedActionId);
-          if (action) {
-            requestEv.sharedMap.set(RequestEvSharedActionId, selectedActionId);
-            const data = await requestEv.parseBody();
-            if (!data || typeof data !== 'object') {
-              throw new Error(
-                `Expected request data for the action id ${selectedActionId} to be an object`
-              );
-            }
-            const result = await runValidators(requestEv, action.__validators, data);
-            let actionResult: unknown;
-            if (!result.success) {
-              actionResult = requestEv.fail(result.status ?? 500, result.error);
-            } else {
-              const actionResolved = isDev
-                ? await measure(requestEv, action.__qrl.getHash(), () =>
-                    action.__qrl.call(requestEv, result.data as JSONObject, requestEv)
-                  )
-                : await action.__qrl.call(requestEv, result.data as JSONObject, requestEv);
-              throwIfControlFlowSignal(actionResolved);
-              if (isDev) {
-                verifySerializable(actionResolved, action.__qrl);
-              }
-              actionResult = actionResolved;
-            }
-            requestEv.sharedMap.set('@actionResult', actionResult);
+          const execution = await runRouteAction(routeActions, requestEv);
+          if (!execution) {
+            throw requestEv.error(404, 'Action not found');
           }
         }
       }
@@ -499,34 +468,6 @@ function createResolveRequestHandlers() {
     requestEv.sharedMap.delete('@actionResult');
     // The error document must never read or write the page's SSR cache entry.
     requestEv.sharedMap.delete(RequestEvETagCacheKey);
-  }
-
-  async function runValidators(
-    requestEv: RequestEvent,
-    validators: DataValidator[] | undefined,
-    data: unknown
-  ) {
-    let lastResult: ValidatorReturn = {
-      success: true,
-      data,
-    };
-    if (validators) {
-      for (const validator of validators) {
-        if (isDev) {
-          lastResult = await measure(requestEv, `validator$`, () =>
-            validator.validate(requestEv, data)
-          );
-        } else {
-          lastResult = await validator.validate(requestEv, data);
-        }
-        if (!lastResult.success) {
-          return lastResult;
-        } else {
-          data = lastResult.data;
-        }
-      }
-    }
-    return lastResult;
   }
 
   function isAsyncIterator(obj: unknown): obj is AsyncIterable<unknown> {

@@ -120,6 +120,8 @@ Action.run() can only be called on the browser, for example when a user clicks a
             if (data instanceof FormData) {
               state.formData = data;
             }
+            state.status = undefined;
+            state.value = undefined;
             state.submitted = true;
             loc.isNavigating = true;
             currentAction.value = {

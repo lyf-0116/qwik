@@ -34,6 +34,45 @@ for (const failure of ['network', 'html', 'invalid-json'] as const) {
   });
 }
 
+test('clears a previous action result when a retry fails', async ({ page }) => {
+  let posts = 0;
+  let release!: () => void;
+  let secondStarted!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const requested = new Promise<void>((resolve) => (secondStarted = resolve));
+  await page.route('**/*qaction=*', async (route) => {
+    posts++;
+    if (posts === 1) {
+      await route.continue();
+      return;
+    }
+    secondStarted();
+    await gate;
+    await route.fulfill({
+      status: 502,
+      contentType: 'text/html',
+      body: '<h1>Bad Gateway</h1>',
+    });
+  });
+
+  try {
+    await page.locator('#submission-value').fill('older');
+    await page.locator('#single-submit').click();
+    await expect(page.locator('#saved-value')).toHaveText('older');
+
+    await page.locator('#submission-value').fill('newer');
+    await page.locator('#single-submit').click();
+    await requested;
+    await expect(page.locator('#saved-value')).toHaveText('');
+    release();
+    await expect(page.locator('#is-running')).toHaveText('false');
+    await expect(page.locator('#saved-value')).toHaveText('');
+    expect(posts).toBe(2);
+  } finally {
+    release();
+  }
+});
+
 test('marks the action running before dispatching it', async ({ page }) => {
   await page.locator('#programmatic-submit').click();
   await expect(page.locator('#outcome')).toHaveText('resolved');
